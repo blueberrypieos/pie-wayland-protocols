@@ -1,0 +1,17 @@
+Source: pie-wayland-protocols
+Section: community/libdevel
+Priority: optional
+Maintainer: Maxwell <maxwell@blueberrypieos.com>
+Build-Depends: pietoolchain-host (>= 0.3.3), pietoolchain-sdk (>= 0.3.6)
+Standards-Version: 4.7.4
+Homepage: https://github.com/blueberrypieos/pie-wayland-protocols
+Vcs-Git: https://github.com/blueberrypieos/pie-wayland-protocols.git
+Vcs-Browser: https://github.com/blueberrypieos/pie-wayland-protocols
+Rules-Requires-Root: no
+
+Package: pie-wayland-protocols
+Architecture: darwin-arm64
+Description: Wayland protocol definitions for PIE
+ Wayland clients use these definitions to share IOSurfaces and
+ IOSurfaceTimelines with the compositor. Build tools find the XML
+ through pie-wayland-protocols.pc.

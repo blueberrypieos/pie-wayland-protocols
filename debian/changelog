@@ -1,0 +1,8 @@
+pie-wayland-protocols (1) blueberry-pie-os; urgency=medium
+
+  * Provide the pie_iosurface_v1 Wayland protocol for sharing IOSurfaces
+    and synchronising access with IOSurfaceTimelines.
+  * Define per-surface feedback for buffer layouts and scan-out.
+  * Install pie-wayland-protocols.pc so builds can locate the protocol XML.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Sat, 12 Dec 2026 13:20:12 +0000

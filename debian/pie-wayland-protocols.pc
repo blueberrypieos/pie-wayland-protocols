@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+prefix=/usr
+datadir=${prefix}/share
+pkgdatadir=${pc_sysrootdir}${datadir}/pie-wayland-protocols
+
+Name: pie-wayland-protocols
+Description: Wayland protocol definitions for PIE
+Version: 1

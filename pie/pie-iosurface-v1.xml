@@ -1,0 +1,397 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="pie_iosurface_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT
+    Copyright © 2026 The Blueberry Pie OS Authors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="shared IOSurfaces and timeline synchronisation on PIE">
+    A Wayland client shares an IOSurface with the compositor as a wl_buffer.
+    The two processes use IOSurfaceTimelines to coordinate reads and writes.
+    Mach messages carry the port rights for these objects. Wayland requests
+    identify the registered objects by token.
+
+    Bind the manager and pass the service name from rendezvous to
+    bootstrap_look_up() to obtain the service send right. For each object,
+    allocate a reply port and keep its receive right. Send a 56-byte
+    registration in native Mach layout. Zero unused fields.
+
+    Start with a mach_msg_header_t. Set msgh_id to 0x77796e01, msgh_size
+    to 56 and msgh_bits to MACH_MSGH_BITS_COMPLEX combined with
+    MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE).
+    Set msgh_remote_port to the service and msgh_local_port to the reply port.
+
+    Next comes a mach_msg_body_t with msgh_descriptor_count set to 1.
+    The single mach_msg_port_descriptor_t has type MACH_MSG_PORT_DESCRIPTOR
+    and disposition MACH_MSG_TYPE_COPY_SEND. Set its name to the send right
+    from IOSurfaceCreateMachPort() or IOSurfaceTimelineCreateMachPort().
+    The compositor receives this right as MACH_MSG_TYPE_PORT_SEND.
+
+    Append a uint32_t kind, a zero uint32_t padding word and a random
+    uint64_t token, in that order. Kind 1 registers an IOSurface.
+    Kind 2 registers an IOSurfaceTimeline.
+
+    The compositor matches the sender's Mach audit token to the Wayland
+    peer that bound the manager. It records the registration under that
+    audit token before reporting success.
+
+    The simple 28-byte reply consumes the send-once right. It contains
+    a mach_msg_header_t followed by an int32_t status. The reply ID is
+    the request ID plus 100, or 0x77796e65.
+    Refusals return EINVAL for a malformed request, EPERM for an unmatched
+    peer or ENOSPC for a registration limit.
+
+    Use a receive timeout, for example two seconds. Only a simple reply
+    of the exact size and ID with status zero confirms registration.
+    Any other message, including a send-once notification, means
+    registration failed. Treat a timeout as a failure too.
+
+    The client owns both original send rights. Use mach_port_deallocate()
+    for the object after each attempt and for the service after its last
+    use. Destroy the reply port after each attempt. The compositor releases
+    its copy of the object right on refusal, lookup or removal.
+
+    After a successful reply, claim the token promptly with create_buffer
+    for kind 1 or import_timeline for kind 2. Only the registering process
+    can claim it, and only once.
+
+    Unclaimed registrations expire after ten seconds. The compositor
+    keeps up to 256 per peer and 4096 in total. At capacity it can evict
+    the oldest entry of the peer with the most registrations. That peer
+    must have at least two more than the requesting peer. The compositor
+    drops a peer's registrations on its last disconnect.
+
+    A claim with the wrong audit token or kind raises invalid_token.
+    A claim also raises invalid_token if the registered send right names
+    another kind of object. The same error applies to unknown, refused,
+    expired, evicted or already claimed registrations.
+  </description>
+
+  <interface name="pie_iosurface_manager_v1" version="1">
+    <description summary="shared buffers, timelines and surface preferences">
+      Bind this global to create buffers and import timelines. Each wl_surface
+      can have its own synchronisation and allocation feedback objects.
+      The compositor sends rendezvous first, then the supported pairs of
+      pixel format and layout in preference order, then done.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_token" value="0"
+             summary="the token fails to identify an unclaimed registration for this process"/>
+      <entry name="unsupported_format" value="1"
+             summary="the format, layout, pitch or allocation fails the buffer requirements"/>
+      <entry name="surface_exists" value="2"
+             summary="a synchronisation object already exists for this wl_surface"/>
+    </enum>
+
+    <event name="rendezvous">
+      <description summary="identify the registration service">
+        The compositor sends this event once, immediately after the client
+        binds the manager. The service accepts both IOSurfaces and timelines.
+      </description>
+      <arg name="service_name" type="string" summary="Mach bootstrap name for registration"/>
+    </event>
+
+    <event name="format">
+      <description summary="pixel format for linear storage">
+        This opcode is reserved for a DRM fourcc paired with
+        DRM_FORMAT_MOD_LINEAR. The compositor uses only modifier events
+        to list supported pairs, including linear pairs.
+      </description>
+      <arg name="format" type="uint" summary="DRM fourcc of the linear image"/>
+    </event>
+
+    <event name="done">
+      <description summary="complete the initial list of supported pairs">
+        The client now has the full set of pairs accepted by this manager.
+      </description>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="release the manager">
+        All objects created through this manager remain valid.
+      </description>
+    </request>
+
+    <request name="create_buffer">
+      <description summary="wrap a registered IOSurface in a wl_buffer">
+        Claim the IOSurface token. The buffer takes its dimensions, pixel
+        format and layout from the IOSurface. Colour channels must be
+        premultiplied by alpha.
+
+        The format and layout must form an advertised pair. Width and
+        height must each be between 1 and INT32_MAX inclusive. The plane
+        count must be zero or one. Each element is one pixel wide and
+        one pixel high. Its byte size must match the format's pixel size.
+
+        Linear rows may include padding. For every layout, the pitch in
+        bytes must be at least width * bytes_per_element and at most
+        UINT32_MAX. It must be divisible by both the element size and four.
+        IOSurfaceGetAllocSize() must return at least
+        (height - 1) * pitch + width * bytes_per_element. The modifier
+        event gives additional requirements for non-linear layouts.
+        Violations raise unsupported_format.
+
+        The compositor reads the IOSurface directly. The client must keep
+        its contents stable while the compositor can access it. Before
+        writing again, wait for the client's own rendering to finish and
+        for the compositor to release the buffer. Use the release point
+        for explicit synchronisation and wl_buffer.release otherwise.
+      </description>
+      <arg name="id" type="new_id" interface="wl_buffer"
+           summary="buffer backed by the registered IOSurface"/>
+      <arg name="token_hi" type="uint" summary="high 32 bits of the IOSurface token"/>
+      <arg name="token_lo" type="uint" summary="low 32 bits of the IOSurface token"/>
+    </request>
+
+    <request name="import_timeline">
+      <description summary="claim a registered IOSurfaceTimeline">
+        The new object refers to the shared timeline. Use it to set acquire
+        and release points on surfaces.
+      </description>
+      <arg name="id" type="new_id" interface="pie_iosurface_timeline_v1"
+           summary="handle for the imported IOSurfaceTimeline"/>
+      <arg name="token_hi" type="uint" summary="high 32 bits of the timeline token"/>
+      <arg name="token_lo" type="uint" summary="low 32 bits of the timeline token"/>
+    </request>
+
+    <request name="get_surface">
+      <description summary="enable explicit synchronisation for a wl_surface">
+        A wl_surface can have one synchronisation object at a time.
+        A second request while that object exists raises surface_exists.
+      </description>
+      <arg name="id" type="new_id" interface="pie_iosurface_surface_v1"
+           summary="new object for setting timeline points"/>
+      <arg name="surface" type="object" interface="wl_surface"
+           summary="surface whose commits use the points"/>
+    </request>
+
+    <event name="modifier">
+      <description summary="advertise a supported pixel format and layout">
+        Between rendezvous and done the compositor sends one modifier event
+        for each pair it can read, starting with its first choice.
+        IOSurfacePIEGetDRMFormat() gives the DRM fourcc. For example,
+        'BGRA' maps to DRM_FORMAT_ARGB8888.
+
+        The layout is the 64-bit DRM format modifier returned by
+        IOSurfacePIEGetDRMModifier(). IOSurfaceCreate() fixes the layout
+        at creation through kIOSurfacePIEDRMModifier. It defaults to
+        DRM_FORMAT_MOD_LINEAR, value zero, and rejects DRM_FORMAT_MOD_INVALID.
+        A compositor limited to linear storage advertises only
+        DRM_FORMAT_MOD_LINEAR.
+
+        A non-linear IOSurface must have one plane at offset zero.
+        Set kIOSurfaceBytesPerRow to the exact pitch of the layout.
+        kIOSurfaceAllocSize must cover the entire layout.
+
+        DRM_FORMAT_MOD_BROADCOM_UIF requires one level, one layer and one
+        sample. Level zero uses UIF even for images small enough for LT or
+        UBLINEAR. Use the padding, XOR mode and pitch computed by Mesa's
+        V3D drivers. Add 64 bytes to the layout size for TFU read-ahead,
+        then round up to a page boundary. This is the minimum allocation.
+      </description>
+      <arg name="format" type="uint" summary="DRM fourcc of the pixel format"/>
+      <arg name="modifier_hi" type="uint" summary="high 32 bits of the DRM format modifier"/>
+      <arg name="modifier_lo" type="uint" summary="low 32 bits of the DRM format modifier"/>
+    </event>
+
+    <request name="get_surface_feedback">
+      <description summary="request allocation preferences for a wl_surface">
+        The compositor recommends how to allocate IOSurfaces for this
+        surface. Several feedback objects can observe the same wl_surface.
+        Each receives the same events. Destroying the wl_surface stops
+        event delivery to all its feedback objects.
+      </description>
+      <arg name="id" type="new_id" interface="pie_iosurface_feedback_v1"
+           summary="new object that receives allocation preferences"/>
+      <arg name="surface" type="object" interface="wl_surface"
+           summary="surface that will receive the buffers"/>
+    </request>
+  </interface>
+
+  <interface name="pie_iosurface_timeline_v1" version="1">
+    <description summary="shared IOSurfaceTimeline">
+      A point is a value on a monotonically increasing 64-bit timeline.
+      Both the client and the compositor can signal and wait on the timeline
+      from the CPU or GPU. A signal raises the value to at least the given
+      point. A signal also satisfies every wait for a lower value.
+
+      A point is pending when a signal at or above it has been promised
+      or delivered. Record a queued GPU signal with
+      IOSurfaceTimelineAddPending(). Before queuing a GPU wait, use
+      IOSurfaceTimelineWait() with kIOSurfaceTimelineWaitPending to
+      confirm the point is pending. An earlier GPU wait can stall forever.
+      Completion requires the signalled value to reach or exceed the point.
+      Pass zero as the wait options to wait for completion on the CPU.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="release the timeline handle">
+        All points already set on surfaces stay valid, including pending
+        points.
+      </description>
+    </request>
+  </interface>
+
+  <interface name="pie_iosurface_surface_v1" version="1">
+    <description summary="coordinate access to buffers on one wl_surface">
+      Acquire and release points are double-buffered state. The client sets
+      them for the next wl_surface.commit. While this object exists, each
+      commit that attaches an IOSurface buffer must supply both points.
+      If they share a timeline, the release value must be strictly greater
+      than the acquire value. This applies across imports of the same
+      timeline.
+
+      Release values on each timeline must increase with each commit.
+      Each value must exceed the current timeline value. While a release
+      is outstanding, the client must keep its own signals on that
+      timeline below the release point. This includes acquire signals.
+      A separate release timeline per buffer is recommended.
+
+      The compositor applies the whole commit after its acquire point
+      completes. Commits on a wl_surface apply in order. Frame callbacks
+      for the commit also wait for acquire completion. The compositor
+      queues up to 128 commits per surface. Exceeding this limit raises
+      WL_DISPLAY_ERROR_IMPLEMENTATION.
+
+      The compositor signals release points on each timeline in commit
+      order. Before signalling a point, it waits for GPU and display
+      reads to finish and for display holds to end. This covers that
+      point and all earlier points on the same timeline.
+
+      The compositor can retire a commit before reading the buffer and
+      signal release while the client is still rendering. Before writing
+      again, the client must wait for both the release point and its own
+      rendering to complete. This also applies when wl_buffer.release
+      arrives first.
+    </description>
+
+    <enum name="error">
+      <entry name="no_surface" value="1"
+             summary="the client set a point after destroying the wl_surface"/>
+      <entry name="no_acquire_point" value="2"
+             summary="an IOSurface attachment lacks its acquire point"/>
+      <entry name="no_release_point" value="3"
+             summary="an IOSurface attachment lacks its release point"/>
+      <entry name="conflicting_points" value="4"
+             summary="release is at or before acquire on the same timeline"/>
+      <entry name="no_buffer" value="5"
+             summary="the commit supplies points but lacks a buffer attachment"/>
+      <entry name="unsupported_buffer" value="6"
+             summary="the commit supplies points for another kind of buffer"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="end explicit synchronisation for this surface">
+        The compositor clears the pending acquire point. It signals the
+        pending release point after earlier queued releases on the same
+        timeline. The signal also waits for display holds at or below
+        that value on the timeline to end. Committed points still apply
+        to their buffers.
+      </description>
+    </request>
+
+    <request name="set_acquire_point">
+      <description summary="specify when the compositor can read">
+        The client signals this point when it finishes writing the buffer
+        for the next commit. The compositor checks the timeline value and
+        uses notifications or polling to wait for completion. Repeating
+        this request before commit replaces the pending acquire point
+        and drops the old reference.
+      </description>
+      <arg name="timeline" type="object" interface="pie_iosurface_timeline_v1"
+           summary="timeline the compositor waits on"/>
+      <arg name="point_hi" type="uint" summary="high 32 bits of the acquire value"/>
+      <arg name="point_lo" type="uint" summary="low 32 bits of the acquire value"/>
+    </request>
+
+    <request name="set_release_point">
+      <description summary="specify when the client can reuse the buffer">
+        Set the release point for the next commit. Repeating this request
+        before commit replaces the pending release point and drops the
+        old reference. The compositor signals only the last point set.
+      </description>
+      <arg name="timeline" type="object" interface="pie_iosurface_timeline_v1"
+           summary="timeline the compositor signals"/>
+      <arg name="point_hi" type="uint" summary="high 32 bits of the release value"/>
+      <arg name="point_lo" type="uint" summary="low 32 bits of the release value"/>
+    </request>
+  </interface>
+
+  <interface name="pie_iosurface_feedback_v1" version="1">
+    <description summary="allocation hints for one wl_surface">
+      A tranche groups format and modifier pairs with the same allocation
+      flags. Every pair comes from the manager's modifier events. The
+      compositor sends the complete list of tranches on creation and
+      whenever its preferences change. It sends the most preferred tranche
+      first and ends each complete list with done.
+
+      Choose the first tranche containing the desired pair or pixel format
+      and allocate according to its flags. If display memory runs short and
+      scan-out allocation fails, continue with the other tranches.
+
+      Clients may skip feedback or ignore its hints. The compositor still
+      accepts and composites buffers that meet the create_buffer rules.
+    </description>
+
+    <enum name="tranche_flags" bitfield="true">
+      <entry name="scanout" value="1"
+             summary="allocate for direct scan-out with kIOSurfacePIEScanout and the default cache mode"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop receiving this object's allocation hints"/>
+    </request>
+
+    <event name="tranche_modifier">
+      <description summary="add a format and layout to the current tranche">
+        Pairs within the tranche arrive in preference order, best first.
+        Each pair has the same meaning as in the manager's modifier event.
+      </description>
+      <arg name="format" type="uint" summary="DRM fourcc of the preferred pixel format"/>
+      <arg name="modifier_hi" type="uint" summary="high 32 bits of the preferred DRM modifier"/>
+      <arg name="modifier_lo" type="uint" summary="low 32 bits of the preferred DRM modifier"/>
+    </event>
+
+    <event name="tranche_flags">
+      <description summary="describe how to allocate buffers for this tranche">
+        The compositor sends this event once per tranche before tranche_done.
+        Zero selects IOSurfaces for GPU use. For scanout, set
+        kIOSurfacePIEScanout to kCFBooleanTrue in the IOSurfaceCreate()
+        properties and use the default cache mode. This requests physically
+        contiguous memory that the display can read directly.
+      </description>
+      <arg name="flags" type="uint" enum="tranche_flags"
+           summary="allocation flags shared by every pair in this tranche"/>
+    </event>
+
+    <event name="tranche_done">
+      <description summary="complete the current group of pairs and flags"/>
+    </event>
+
+    <event name="done">
+      <description summary="apply the complete set of preferences">
+        The tranches in this update replace the entire previous list.
+      </description>
+    </event>
+  </interface>
+</protocol>

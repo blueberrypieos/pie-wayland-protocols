@@ -1,0 +1,26 @@
+# pie-wayland-protocols
+
+pie-wayland-protocols provides Wayland protocol definitions for PIE.
+With `pie_iosurface_v1`, clients share IOSurfaces with the compositor
+through Mach ports. IOSurfaceTimelines tell each side when it can use
+a buffer. The compositor recommends pixel formats and memory layouts
+for each surface and identifies pairs suitable for direct scan-out.
+
+## Finding the protocol
+
+For a PIE cross build, add this line to `debian/rules` after including
+`/usr/share/pietoolchain/rules.mk`.
+
+    PIE_SYSROOT_DIRS += usr/share/pie-wayland-protocols
+
+This copies the XML into the sysroot. The rules already copy the
+`.pc` file. Use the target `pkg-config` in a make recipe.
+
+    $(PIE_PKG_CONFIG) --variable=pkgdatadir pie-wayland-protocols
+
+Append `pie/pie-iosurface-v1.xml` to the directory it prints.
+
+## Licences
+
+The protocol XML uses the MIT licence. The packaging, workflow and
+documentation use BSD-2-Clause. See `debian/copyright` for both texts.
