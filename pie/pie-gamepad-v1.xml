@@ -1,0 +1,261 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="pie_gamepad_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT
+    Copyright © 2026 The Blueberry Pie OS Authors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="gamepad input from the compositor">
+    The compositor reads gamepads and sends their input only to the client
+    whose surface has gamepad focus. Gamepad focus belongs to the surface
+    that has or would have keyboard focus on the seat. The seat need not
+    have a keyboard. Apps don't open the input devices themselves.
+
+    A compositor grab, such as a window switcher, suspends gamepad focus.
+    The compositor sends leave for each focused gamepad object when the
+    grab starts. When the grab ends, it sends enter for the surface with
+    gamepad focus, if any. This includes the same surface if it kept
+    keyboard focus.
+
+    Buttons and axes use the event codes of the kernel's evdev interface,
+    as in linux/input-event-codes.h: BTN_SOUTH, BTN_START, ABS_X, ABS_HAT0X
+    and the rest. The compositor reserves BTN_MODE for itself. It may
+    reserve other buttons too.
+  </description>
+
+  <interface name="pie_gamepad_manager_v1" version="1">
+    <description summary="gamepad seat factory">
+      A global that gives a client the gamepads of a seat.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Objects created through the manager stay valid.
+      </description>
+    </request>
+
+    <request name="get_seat">
+      <description summary="get the gamepads of a seat">
+        Create a pie_gamepad_seat_v1 for the seat. If the wl_seat is
+        inert, the new object is inert too.
+
+        While handling get_seat, the compositor announces each gamepad
+        already on the seat. The client uses wl_display.sync after
+        get_seat to learn when the initial list is complete, even if
+        the list is empty.
+      </description>
+      <arg name="id" type="new_id" interface="pie_gamepad_seat_v1"/>
+      <arg name="seat" type="object" interface="wl_seat"/>
+    </request>
+  </interface>
+
+  <interface name="pie_gamepad_seat_v1" version="1">
+    <description summary="the gamepads of one seat">
+      Announces the gamepads of a seat as they are connected.
+
+      Removing the wl_seat global or calling wl_seat.release makes this
+      object and its gamepad objects inert. Focus ends immediately.
+      The compositor sends neither a release group nor leave.
+
+      Inert objects stop sending events. The compositor ignores requests
+      on them. The client must destroy each inert object.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the seat object">
+        Destroying this object ends focus for its gamepad objects.
+        The compositor sends neither a release group nor leave. The
+        gamepad objects become inert. The client must destroy them.
+      </description>
+    </request>
+
+    <event name="gamepad">
+      <description summary="a gamepad is available">
+        Sent for each gamepad present when the seat object is created, and
+        for each gamepad connected later. The compositor describes the
+        new object until it sends done or removed.
+      </description>
+      <arg name="gamepad" type="new_id" interface="pie_gamepad_v1"/>
+    </event>
+  </interface>
+
+  <interface name="pie_gamepad_v1" version="1">
+    <description summary="one gamepad">
+      Before done, the compositor always sends name, id and buttons.
+      It also sends axis_info for each axis. A disconnection can
+      interrupt the description with removed.
+
+      Input starts at enter and stops at leave or removed. Destroying
+      the focused surface or making this object inert also stops input.
+      A group of button and axis events ends with frame.
+
+      When both interfaces report the same focus change, enter follows
+      wl_keyboard.enter and leave precedes wl_keyboard.leave. The serials
+      for enter and leave come from the display's serial sequence.
+
+      The time arguments of button, axis and frame are in milliseconds
+      on the same clock as wl_pointer and wl_keyboard events. The clock
+      has an undefined base.
+
+      The axis events at enter and their frame carry the time of the
+      focus change. The release group and its frame carry the time this
+      object lost focus. For removed, this is the time of disconnection.
+    </description>
+
+    <enum name="button_state">
+      <entry name="released" value="0" summary="the button is up"/>
+      <entry name="pressed" value="1" summary="the button is down"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the gamepad object"/>
+    </request>
+
+    <event name="name">
+      <description summary="the gamepad's name">
+        The name the device reports, in UTF-8. The string may be empty
+        if the device omits its name.
+      </description>
+      <arg name="name" type="string"/>
+    </event>
+
+    <event name="id">
+      <description summary="the gamepad's bus and device IDs">
+        The evdev input_id values: bus type, vendor, product and version.
+      </description>
+      <arg name="bustype" type="uint"/>
+      <arg name="vendor" type="uint"/>
+      <arg name="product" type="uint"/>
+      <arg name="version" type="uint"/>
+    </event>
+
+    <event name="buttons">
+      <description summary="the buttons the gamepad has">
+        An array of uint32 evdev key codes. The compositor never lists
+        BTN_MODE or any other reserved button here. It sends an empty
+        array if there is nothing to list.
+      </description>
+      <arg name="codes" type="array"/>
+    </event>
+
+    <event name="axis_info">
+      <description summary="one absolute axis">
+        Sent once for each axis, with the evdev absinfo values.
+
+        The stick axes are ABS_X, ABS_Y, ABS_RX and ABS_RY. The hat axes
+        are ABS_HAT*. Each stick or hat axis rests at the midpoint of its
+        range, (minimum + maximum) / 2 rounded toward zero. Every other
+        axis rests at its minimum.
+      </description>
+      <arg name="code" type="uint" summary="evdev ABS_ code"/>
+      <arg name="minimum" type="int"/>
+      <arg name="maximum" type="int"/>
+      <arg name="flat" type="int"/>
+      <arg name="fuzz" type="int"/>
+      <arg name="resolution" type="int"/>
+    </event>
+
+    <event name="done">
+      <description summary="the description is complete">
+        Sent once when the description is complete. If one of the client's
+        surfaces already has gamepad focus on this seat, the compositor
+        sends enter for that surface immediately after done. This applies
+        both at get_seat and when a gamepad is connected later.
+      </description>
+    </event>
+
+    <event name="enter">
+      <description summary="the client gets this gamepad's input">
+        The surface's client now gets the gamepad's input. Every button
+        starts released and every axis starts at rest. The compositor
+        sends an axis event with the current value of each axis away
+        from rest, including hat axes. A frame follows.
+
+        The compositor reports neither buttons held at enter nor their
+        releases. The usual button rules apply from the next press.
+
+        When gamepad focus moves between two surfaces of the same client,
+        the compositor sends leave for the old surface, then enter for the
+        new one.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </event>
+
+    <event name="leave">
+      <description summary="the client stops getting this gamepad's input">
+        Before leave the compositor sends a release group. It releases
+        each button still reported down on this gamepad object. It sends
+        the rest value for each axis last reported away from rest on this
+        object. It sends only these changes, then a frame.
+        Input resumes at the next enter.
+
+        Destroying the focused surface counts as an implicit leave.
+        The compositor clears focus and the reported state for this
+        object. It sends neither a release group nor leave. The client
+        resets every button to released and every axis to rest.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </event>
+
+    <event name="button">
+      <description summary="a button changed state">
+        The compositor never sends a button event for BTN_MODE or any
+        other reserved button. If it uses a press for its own binding
+        or chord, it withholds both the press and its matching release.
+        It never sends a release for a press it did not report on this
+        object.
+      </description>
+      <arg name="time" type="uint"/>
+      <arg name="code" type="uint" summary="evdev key code"/>
+      <arg name="state" type="uint" enum="button_state"/>
+    </event>
+
+    <event name="axis">
+      <description summary="an axis changed value">
+        The new value, within the range from axis_info.
+      </description>
+      <arg name="time" type="uint"/>
+      <arg name="code" type="uint" summary="evdev ABS_ code"/>
+      <arg name="value" type="int"/>
+    </event>
+
+    <event name="frame">
+      <description summary="end of a group of changes">
+        The button and axis events since the last frame happened together.
+      </description>
+      <arg name="time" type="uint"/>
+    </event>
+
+    <event name="removed">
+      <description summary="the gamepad was disconnected">
+        If this object is between enter and leave, the compositor first
+        sends the release group described under leave. It ends the group
+        with frame, then sends removed.
+
+        The compositor may send removed before done. In all cases removed
+        is the last event on this object. The client must destroy it.
+      </description>
+    </event>
+  </interface>
+</protocol>

@@ -13,5 +13,5 @@ Package: pie-wayland-protocols
 Architecture: darwin-arm64
 Description: Wayland protocol definitions for PIE
  Wayland clients use these definitions to share IOSurfaces and
- IOSurfaceTimelines with the compositor. Build tools find the XML
- through pie-wayland-protocols.pc.
+ IOSurfaceTimelines with the compositor, and to get gamepad input from
+ it. Build tools find the XML through pie-wayland-protocols.pc.

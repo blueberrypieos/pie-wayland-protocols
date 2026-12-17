@@ -6,6 +6,11 @@ through Mach ports. IOSurfaceTimelines tell each side when it can use
 a buffer. The compositor recommends pixel formats and memory layouts
 for each surface and identifies pairs suitable for direct scan-out.
 
+With `pie_gamepad_v1`, the compositor sends gamepad input to the client
+whose surface has or would have keyboard focus. The seat need not have
+a keyboard. A compositor grab suspends gamepad input. Apps don't open
+the input devices.
+
 ## Finding the protocol
 
 For a PIE cross build, add this line to `debian/rules` after including
@@ -18,7 +23,8 @@ This copies the XML into the sysroot. The rules already copy the
 
     $(PIE_PKG_CONFIG) --variable=pkgdatadir pie-wayland-protocols
 
-Append `pie/pie-iosurface-v1.xml` to the directory it prints.
+Append `pie/pie-iosurface-v1.xml` or `pie/pie-gamepad-v1.xml` to the
+directory it prints.
 
 ## Licences
 

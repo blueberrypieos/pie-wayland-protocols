@@ -6,6 +6,7 @@ include /usr/share/pietoolchain/rules.mk
 
 install:
 	install -Dm644 $(SRCROOT)/pie/pie-iosurface-v1.xml $(ROOT)/usr/share/pie-wayland-protocols/pie/pie-iosurface-v1.xml
+	install -Dm644 $(SRCROOT)/pie/pie-gamepad-v1.xml $(ROOT)/usr/share/pie-wayland-protocols/pie/pie-gamepad-v1.xml
 	install -Dm644 $(SRCROOT)/debian/pie-wayland-protocols.pc $(ROOT)/usr/share/pkgconfig/pie-wayland-protocols.pc
 
 .PHONY: install

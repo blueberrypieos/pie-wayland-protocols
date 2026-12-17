@@ -7,7 +7,7 @@ Files: *
 Copyright: 2026 The Blueberry Pie OS Authors
 License: BSD-2-Clause
 
-Files: pie/pie-iosurface-v1.xml
+Files: pie/*.xml
 Copyright: 2026 The Blueberry Pie OS Authors
 License: MIT
 
