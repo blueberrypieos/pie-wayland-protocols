@@ -6,4 +6,4 @@ pkgdatadir=${pc_sysrootdir}${datadir}/pie-wayland-protocols
 
 Name: pie-wayland-protocols
 Description: Wayland protocol definitions for PIE
-Version: 2
+Version: 3

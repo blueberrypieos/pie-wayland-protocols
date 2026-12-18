@@ -92,6 +92,15 @@
       can have its own synchronisation and allocation feedback objects.
       The compositor sends rendezvous first, then the supported pairs of
       pixel format and layout in preference order, then done.
+
+      Each Wayland client can have up to 512 outstanding IOSurface
+      attachments across all its surfaces. Each commit that attaches an
+      IOSurface counts once, even when it reuses a buffer. An attachment
+      committed without a release point counts until the compositor
+      applies, replaces or destroys the queued state. An attachment
+      committed with a release point counts until the compositor signals
+      that point in order, including the time spent waiting for display
+      holds. Exceeding the limit raises WL_DISPLAY_ERROR_IMPLEMENTATION.
     </description>
 
     <enum name="error">
@@ -139,17 +148,26 @@
         premultiplied by alpha.
 
         The format and layout must form an advertised pair. Width and
-        height must each be between 1 and INT32_MAX inclusive. The plane
-        count must be zero or one. Each element is one pixel wide and
-        one pixel high. Its byte size must match the format's pixel size.
+        height must each be between 1 and 8192 pixels inclusive. Each
+        element is one pixel wide and one pixel high. Its byte size must
+        match the format's pixel size.
 
-        Linear rows may include padding. For every layout, the pitch in
-        bytes must be at least width * bytes_per_element and at most
-        UINT32_MAX. It must be divisible by both the element size and four.
+        The plane count must be zero or one. IOSurfaceGetBaseAddress()
+        must return a non-null address. With zero planes, the image must
+        start at the base of a mapping that covers the entire allocation.
+        With one plane, plane 0 must match the IOSurface in width, height,
+        element dimensions, bytes per element, pitch and base address.
+
+        Let P be the packed row size in bytes, width * bytes_per_element.
+        Let R be P rounded up to a multiple of 256 bytes. For every layout,
+        the pitch in bytes must be between P and R inclusive. It must be
+        at most INT32_MAX and divisible by both four and the element size.
+
         IOSurfaceGetAllocSize() must return at least
-        (height - 1) * pitch + width * bytes_per_element. The modifier
-        event gives additional requirements for non-linear layouts.
-        Violations raise unsupported_format.
+        (height - 1) * pitch + P bytes. For DRM_FORMAT_MOD_LINEAR, the
+        maximum is height * R rounded up to a multiple of 65536 bytes and
+        capped at 256 MiB. The modifier event gives the allocation size
+        for non-linear layouts. Violations raise unsupported_format.
 
         The compositor reads the IOSurface directly. The client must keep
         its contents stable while the compositor can access it. Before
@@ -190,7 +208,11 @@
         Between rendezvous and done the compositor sends one modifier event
         for each pair it can read, starting with its first choice.
         IOSurfacePIEGetDRMFormat() gives the DRM fourcc. For example,
-        'BGRA' maps to DRM_FORMAT_ARGB8888.
+        'BGRA' maps to DRM_FORMAT_ARGB8888. If the function returns zero
+        for an unknown pixel format, the compositor tries the value of
+        IOSurfaceGetPixelFormat() as a DRM fourcc, then its byte-swapped
+        value. It selects the first advertised format and then checks
+        that the format and modifier form an advertised pair.
 
         The layout is the 64-bit DRM format modifier returned by
         IOSurfacePIEGetDRMModifier(). IOSurfaceCreate() fixes the layout
@@ -269,9 +291,13 @@
 
       The compositor applies the whole commit after its acquire point
       completes. Commits on a wl_surface apply in order. Frame callbacks
-      for the commit also wait for acquire completion. The compositor
-      queues up to 128 commits per surface. Exceeding this limit raises
-      WL_DISPLAY_ERROR_IMPLEMENTATION.
+      for the commit also wait for acquire completion.
+
+      Each wl_surface can queue up to 128 commits awaiting application.
+      A synchronised subsurface's cached commit counts towards its own
+      limit when it enters a transaction.
+
+      Exceeding this limit raises WL_DISPLAY_ERROR_IMPLEMENTATION.
 
       The compositor signals release points on each timeline in commit
       order. Before signalling a point, it waits for GPU and display
@@ -305,8 +331,9 @@
         The compositor clears the pending acquire point. It signals the
         pending release point after earlier queued releases on the same
         timeline. The signal also waits for display holds at or below
-        that value on the timeline to end. Committed points still apply
-        to their buffers.
+        that value on the timeline to end. The cancelled release does not
+        count towards the client's 512 outstanding IOSurface attachments.
+        Committed points still apply to their buffers.
       </description>
     </request>
 
