@@ -5,6 +5,8 @@ With `pie_iosurface_v1`, clients share IOSurfaces with the compositor
 through Mach ports. IOSurfaceTimelines tell each side when it can use
 a buffer. The compositor recommends pixel formats and memory layouts
 for each surface and identifies pairs suitable for direct scan-out.
+Version 2 adds YCbCr IOSurfaces with several planes or sub-sampled
+chroma, and a colour description for each such buffer.
 
 With `pie_gamepad_v1`, the compositor sends gamepad input to the client
 whose surface has or would have keyboard focus. The seat need not have

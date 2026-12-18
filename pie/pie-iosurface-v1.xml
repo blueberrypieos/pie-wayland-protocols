@@ -70,9 +70,10 @@
     use. Destroy the reply port after each attempt. The compositor releases
     its copy of the object right on refusal, lookup or removal.
 
-    After a successful reply, claim the token promptly with create_buffer
-    for kind 1 or import_timeline for kind 2. Only the registering process
-    can claim it, and only once.
+    After a successful reply, claim the token promptly. For kind 1, use
+    create_buffer or, from version 2, create_ycbcr_buffer. For kind 2,
+    use import_timeline. Only the registering process can claim a token,
+    and only once.
 
     Unclaimed registrations expire after ten seconds. The compositor
     keeps up to 256 per peer and 4096 in total. At capacity it can evict
@@ -86,7 +87,7 @@
     expired, evicted or already claimed registrations.
   </description>
 
-  <interface name="pie_iosurface_manager_v1" version="1">
+  <interface name="pie_iosurface_manager_v1" version="2">
     <description summary="shared buffers, timelines and surface preferences">
       Bind this global to create buffers and import timelines. Each wl_surface
       can have its own synchronisation and allocation feedback objects.
@@ -101,15 +102,61 @@
       committed with a release point counts until the compositor signals
       that point in order, including the time spent waiting for display
       holds. Exceeding the limit raises WL_DISPLAY_ERROR_IMPLEMENTATION.
+
+      Version 2 accepts YCbCr IOSurfaces with several planes, sub-sampled
+      chroma or elements wider than one pixel. It adds a colour
+      description to each YCbCr buffer. A version 1 manager keeps the
+      version 1 rules. Timeline, surface and feedback objects created
+      through the manager share its version. The wl_buffer interface
+      stays frozen at version 1.
     </description>
 
     <enum name="error">
       <entry name="invalid_token" value="0"
              summary="the token fails to identify an unclaimed registration for this process"/>
       <entry name="unsupported_format" value="1"
-             summary="the format, layout, pitch or allocation fails the buffer requirements"/>
+             summary="the format, layout, planes, pitch or allocation fails the buffer requirements"/>
       <entry name="surface_exists" value="2"
              summary="a synchronisation object already exists for this wl_surface"/>
+      <entry name="invalid_colour" value="3" since="2"
+             summary="the colour description has an unknown value or the format is not YCbCr"/>
+    </enum>
+
+    <enum name="matrix" since="2">
+      <description summary="coefficients for converting Y'CbCr to R'G'B'">
+        The values match the coefficients of
+        wp_color_representation_surface_v1.
+      </description>
+      <entry name="bt709" value="2" since="2" summary="ITU-R BT.709"/>
+      <entry name="bt601" value="4" since="2" summary="ITU-R BT.601"/>
+      <entry name="bt2020" value="6" since="2" summary="ITU-R BT.2020 with non-constant luminance"/>
+    </enum>
+
+    <enum name="range" since="2">
+      <description summary="quantisation range of Y'CbCr samples">
+        The values match the ranges of wp_color_representation_surface_v1.
+        Limited range scales with the bit depth. At 10 bits, Y' uses 64
+        to 940 and Cb and Cr use 64 to 960.
+      </description>
+      <entry name="full" value="1" since="2" summary="samples use every code value"/>
+      <entry name="limited" value="2" since="2" summary="8-bit Y' from 16 to 235, Cb and Cr from 16 to 240"/>
+    </enum>
+
+    <enum name="chroma_location" since="2">
+      <description summary="position of each chroma sample">
+        The types are the Chroma420SampleLocType values of ITU-T H.273.
+        Each offset is in luma samples from the top-left luma sample that
+        the chroma sample covers. The values are the type plus one. Only
+        offsets along a sub-sampled direction apply. With 4:2:2 or 4:1:1
+        chroma, only the horizontal offset applies. The compositor can
+        approximate the location.
+      </description>
+      <entry name="type_0" value="1" since="2" summary="horizontal offset 0, vertical offset 0.5"/>
+      <entry name="type_1" value="2" since="2" summary="horizontal offset 0.5, vertical offset 0.5"/>
+      <entry name="type_2" value="3" since="2" summary="horizontal offset 0, vertical offset 0"/>
+      <entry name="type_3" value="4" since="2" summary="horizontal offset 0.5, vertical offset 0"/>
+      <entry name="type_4" value="5" since="2" summary="horizontal offset 0, vertical offset 1"/>
+      <entry name="type_5" value="6" since="2" summary="horizontal offset 0.5, vertical offset 1"/>
     </enum>
 
     <event name="rendezvous">
@@ -132,6 +179,8 @@
     <event name="done">
       <description summary="complete the initial list of supported pairs">
         The client now has the full set of pairs accepted by this manager.
+        Every manager of the same version receives the same pairs for the
+        lifetime of the compositor.
       </description>
     </event>
 
@@ -148,9 +197,16 @@
         premultiplied by alpha.
 
         The format and layout must form an advertised pair. Width and
-        height must each be between 1 and 8192 pixels inclusive. Each
-        element is one pixel wide and one pixel high. Its byte size must
-        match the format's pixel size.
+        height must each be between 1 and 8192 pixels inclusive.
+
+        IOSurfacePIEFormatForPixelFormat() returns the format table entry
+        for IOSurfaceGetPixelFormat(). A YCbCr format is a pixel format
+        whose entry has a luma component.
+
+        A version 1 manager accepts formats with one plane and one-pixel
+        elements that are not YCbCr formats. Each element is one pixel
+        wide and one pixel high. Its byte size must match the format's
+        pixel size.
 
         The plane count must be zero or one. IOSurfaceGetBaseAddress()
         must return a non-null address. With zero planes, the image must
@@ -168,6 +224,94 @@
         maximum is height * R rounded up to a multiple of 65536 bytes and
         capped at 256 MiB. The modifier event gives the allocation size
         for non-linear layouts. Violations raise unsupported_format.
+
+        A version 2 manager applies the same rules to those formats. It
+        also accepts YCbCr formats under the rules below. The format
+        table entry describes the planes. An entry with plane count zero
+        has one image, described as plane 0. For each plane i, the entry
+        gives the bytes per element B_i, the element width and height in
+        pixels of that plane, and the width and height shifts. The entry
+        also gives the sub-sampling that IOSurfaceGetSubsampling()
+        reports. Released entries never change. New formats get new
+        entries.
+
+        These are some current YCbCr DRM formats. Elements are one pixel
+        wide and one pixel high unless stated.
+        NV12 is 4:2:0. B_0 is 1 and B_1 is 2.
+        NV16 is 4:2:2. B_0 is 1 and B_1 is 2.
+        P010 is 4:2:0. B_0 is 2 and B_1 is 4.
+        NV15 is 4:2:0. Plane 0 has 5-byte elements 4 pixels wide.
+        Plane 1 has 5-byte elements 2 pixels wide.
+        NV20 is 4:2:2. Its element sizes and widths are those of NV15.
+        Its chroma plane has the full image height.
+        P030 is 4:2:0. Plane 0 has 4-byte elements 3 pixels wide.
+        Plane 1 has 8-byte elements 3 pixels wide.
+        YUV420 is 4:2:0. B_0, B_1 and B_2 are 1.
+        YUYV and UYVY are 4:2:2 with one plane of 4-byte elements
+        2 pixels wide.
+        In 4:2:0 formats, planes 1 and 2 have width and height shifts of
+        one. In 4:2:2 formats, they have a width shift of one.
+
+        If the entry has plane count zero, the IOSurface's plane count
+        must be zero or one. Otherwise it must equal the entry's plane
+        count. Plane i has the IOSurface width and height divided by two
+        to the power of its width and height shifts, each rounded up.
+
+        For each plane, IOSurfaceGetWidthOfPlane() and
+        IOSurfaceGetHeightOfPlane() must return that size.
+        IOSurfaceGetBytesPerElementOfPlane(),
+        IOSurfaceGetElementWidthOfPlane() and
+        IOSurfaceGetElementHeightOfPlane() must return the entry's values.
+        IOSurfaceGetBytesPerRowOfPlane() gives the plane's pitch.
+        With planes, the IOSurface's own element values and pitch are
+        not checked. With zero planes, the IOSurface's own values stand
+        for plane 0. The image must then start at the base of a mapping
+        that covers the entire allocation.
+
+        Let S_i be the pitch of plane i in bytes. Let C_i be its width
+        divided by its element width and N_i its height divided by its
+        element height, each rounded up. Let P_i be C_i * B_i, the packed
+        row size. Let R_i be P_i rounded up to a multiple of 256 bytes.
+        S_i must be between P_i and R_i inclusive and at most INT32_MAX.
+        It must be divisible by four. If B_i is a power of two, S_i must
+        also be divisible by it.
+
+        IOSurfaceGetBaseAddress() must return a non-null address. A plane's
+        offset is its IOSurfaceGetBaseAddressOfPlane() minus that address.
+        Each offset must be a non-negative multiple of 4096 bytes. With
+        one plane, the offset must be zero. Plane i occupies N_i * S_i
+        bytes from its offset, including the padding after its last row.
+        No two planes may overlap. N_i * S_i is the default plane size of
+        IOSurfaceCreate().
+
+        IOSurfaceGetAllocSize() must reach the end of every plane. Round
+        each plane's N_i * R_i up to a multiple of 4096 bytes and add the
+        results. The allocation must not exceed this sum rounded up to a
+        multiple of 65536 bytes and capped at 256 MiB. YCbCr formats use
+        only DRM_FORMAT_MOD_LINEAR. Violations raise unsupported_format.
+
+        Each YCbCr buffer has a colour description. create_ycbcr_buffer
+        sets it. A buffer from create_buffer takes it from the IOSurface's
+        colour properties. The compositor reads them once, when it
+        processes the request. Later changes leave the buffer unchanged.
+        Keep the properties stable until then. A wl_display.sync callback
+        sent after the request marks that point.
+
+        IOSurfacePIEGetYCbCrMatrix() gives the matrix.
+        kIOSurfacePIEYCbCrMatrixBT601 maps to bt601,
+        kIOSurfacePIEYCbCrMatrixBT709 to bt709 and
+        kIOSurfacePIEYCbCrMatrixBT2020 to bt2020. Any other value maps to
+        bt709. IOSurfacePIEGetYCbCrRange() gives the range.
+        kIOSurfaceComponentRangeFullRange maps to full. Any other value
+        maps to limited. The chroma location is type_0.
+
+        The client can also set coefficients, range and a chroma location
+        on the wl_surface through wp_color_representation_surface_v1.
+        Values that pass that protocol's checks at commit replace the
+        matching values of the buffer. That protocol's errors apply to
+        them, and it decides which chroma locations a format accepts.
+        The compositor uses an accepted location as the chroma_location
+        enum describes: only offsets along a sub-sampled direction apply.
 
         The compositor reads the IOSurface directly. The client must keep
         its contents stable while the compositor can access it. Before
@@ -206,7 +350,8 @@
     <event name="modifier">
       <description summary="advertise a supported pixel format and layout">
         Between rendezvous and done the compositor sends one modifier event
-        for each pair it can read, starting with its first choice.
+        for each pair in the fixed set for this manager version, starting
+        with its first choice.
         IOSurfacePIEGetDRMFormat() gives the DRM fourcc. For example,
         'BGRA' maps to DRM_FORMAT_ARGB8888. If the function returns zero
         for an unknown pixel format, the compositor tries the value of
@@ -214,12 +359,24 @@
         value. It selects the first advertised format and then checks
         that the format and modifier form an advertised pair.
 
+        A YCbCr DRM format is one whose IOSurfacePIEFormatForDRMFormat()
+        entry has a luma component. YCbCr buffers must use a pixel format
+        from the format table. If the fallback selects a YCbCr DRM format,
+        create_buffer raises unsupported_format. A version 2 manager
+        receives a DRM format with Y'CbCr components only if the format
+        table has an entry for it.
+
         The layout is the 64-bit DRM format modifier returned by
         IOSurfacePIEGetDRMModifier(). IOSurfaceCreate() fixes the layout
         at creation through kIOSurfacePIEDRMModifier. It defaults to
         DRM_FORMAT_MOD_LINEAR, value zero, and rejects DRM_FORMAT_MOD_INVALID.
         A compositor limited to linear storage advertises only
         DRM_FORMAT_MOD_LINEAR.
+
+        One modifier describes every plane of an IOSurface. YCbCr DRM
+        formats pair only with DRM_FORMAT_MOD_LINEAR. A version 1 manager
+        receives only pairs whose format has one plane and one-pixel
+        elements and is not a YCbCr DRM format.
 
         A non-linear IOSurface must have one plane at offset zero.
         Set kIOSurfaceBytesPerRow to the exact pitch of the layout.
@@ -240,17 +397,49 @@
       <description summary="request allocation preferences for a wl_surface">
         The compositor recommends how to allocate IOSurfaces for this
         surface. Several feedback objects can observe the same wl_surface.
-        Each receives the same events. Destroying the wl_surface stops
-        event delivery to all its feedback objects.
+        Each object lists only pairs advertised to the manager that
+        created it. Objects created through managers of the same version
+        receive the same events. Destroying the wl_surface stops event
+        delivery to all its feedback objects.
       </description>
       <arg name="id" type="new_id" interface="pie_iosurface_feedback_v1"
            summary="new object that receives allocation preferences"/>
       <arg name="surface" type="object" interface="wl_surface"
            summary="surface that will receive the buffers"/>
     </request>
+
+    <request name="create_ycbcr_buffer" since="2">
+      <description summary="wrap a YCbCr IOSurface with a colour description">
+        This request follows the create_buffer rules and sets the colour
+        description of the new buffer. The format must be a YCbCr format,
+        as create_buffer defines it. Another format or an unknown matrix,
+        range or chroma location raises invalid_colour.
+
+        The compositor checks the token first, then the create_buffer
+        rules, then the colour description. The first failed check
+        selects the error. A format outside the advertised pairs raises
+        unsupported_format. An advertised format that is not YCbCr raises
+        invalid_colour.
+
+        The matrix and range convert Y'CbCr samples to R'G'B'. The chroma
+        location places each chroma sample relative to the luma samples.
+        The description is fixed for the life of the buffer. To change
+        it, register the IOSurface again and create another buffer.
+      </description>
+      <arg name="id" type="new_id" interface="wl_buffer"
+           summary="buffer backed by the registered IOSurface"/>
+      <arg name="token_hi" type="uint" summary="high 32 bits of the IOSurface token"/>
+      <arg name="token_lo" type="uint" summary="low 32 bits of the IOSurface token"/>
+      <arg name="matrix" type="uint" enum="matrix"
+           summary="coefficients for converting to R'G'B'"/>
+      <arg name="range" type="uint" enum="range"
+           summary="quantisation range of the samples"/>
+      <arg name="chroma_location" type="uint" enum="chroma_location"
+           summary="position of the chroma samples"/>
+    </request>
   </interface>
 
-  <interface name="pie_iosurface_timeline_v1" version="1">
+  <interface name="pie_iosurface_timeline_v1" version="2">
     <description summary="shared IOSurfaceTimeline">
       A point is a value on a monotonically increasing 64-bit timeline.
       Both the client and the compositor can signal and wait on the timeline
@@ -274,7 +463,7 @@
     </request>
   </interface>
 
-  <interface name="pie_iosurface_surface_v1" version="1">
+  <interface name="pie_iosurface_surface_v1" version="2">
     <description summary="coordinate access to buffers on one wl_surface">
       Acquire and release points are double-buffered state. The client sets
       them for the next wl_surface.commit. While this object exists, each
@@ -364,13 +553,15 @@
     </request>
   </interface>
 
-  <interface name="pie_iosurface_feedback_v1" version="1">
+  <interface name="pie_iosurface_feedback_v1" version="2">
     <description summary="allocation hints for one wl_surface">
       A tranche groups format and modifier pairs with the same allocation
-      flags. Every pair comes from the manager's modifier events. The
-      compositor sends the complete list of tranches on creation and
-      whenever its preferences change. It sends the most preferred tranche
-      first and ends each complete list with done.
+      flags. Every pair comes from the modifier events of the manager
+      that created this object. The compositor leaves out other pairs
+      and the tranches they would empty. It sends the complete list
+      of tranches on creation and whenever its preferences change. It
+      sends the most preferred tranche first and ends each complete list
+      with done.
 
       Choose the first tranche containing the desired pair or pixel format
       and allocate according to its flags. If display memory runs short and

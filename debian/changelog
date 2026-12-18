@@ -1,3 +1,12 @@
+pie-wayland-protocols (4) blueberry-pie-os; urgency=medium
+
+  * Add version 2 of the pie_iosurface_v1 protocol. It accepts linear
+    YCbCr IOSurfaces with several planes, sub-sampled chroma or wider
+    elements, and gives each YCbCr buffer a colour description.
+    Version 1 clients keep the version 1 rules.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Fri, 18 Dec 2026 07:53:44 +0000
+
 pie-wayland-protocols (3) blueberry-pie-os; urgency=medium
 
   * Document the buffer limits in the pie_iosurface_v1 protocol.
